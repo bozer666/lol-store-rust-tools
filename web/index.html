@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>精粹商店 · 英雄联盟</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><div class="bar"><span class="brand"><i class="mark" aria-hidden="true"></i>精粹商店</span><span id="client" class="connection">正在连接客户端</span></div></header>
+<main>
+  <section class="hero">
+    <div><span class="eyebrow">英雄联盟 / 炫彩商城</span><h1>蓝色精粹商店</h1><p>浏览本期炫彩，用蓝色精粹兑换喜欢的配色。</p></div>
+    <div class="wallet"><span class="crystal" aria-hidden="true"></span><div><small>可用蓝色精粹</small><strong id="balance">—</strong></div></div>
+  </section>
+  <section aria-labelledby="catalog-title">
+    <div class="section-head"><h2 id="catalog-title">炫彩目录 <span id="count"></span></h2><button id="refresh" type="button">↻ 刷新商店</button></div>
+    <div class="filters"><div class="tabs" aria-label="筛选炫彩"><button data-tab="all" aria-pressed="true">全部炫彩</button><button data-tab="buy" aria-pressed="false">符合基础条件</button><button data-tab="owned" aria-pressed="false">已拥有</button></div>
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="搜索英雄或皮肤" placeholder="搜索英雄或皮肤"></label></div>
+    <div id="notice" role="status" hidden></div>
+    <div id="state" role="status"><span class="smallgem" aria-hidden="true"></span><h3 id="stateTitle">正在读取商店</h3><p id="stateBody">正在连接本机游戏客户端…</p></div>
+    <div class="catalog-layout" id="catalog" hidden>
+      <aside class="champions"><h3>英雄 <small id="heroCount"></small></h3><nav id="heroList" aria-label="选择英雄"></nav></aside>
+      <section class="collection" aria-labelledby="heroName">
+        <div class="group-head"><div><h3 id="heroName"></h3><small id="groupCount"></small></div>
+          <label class="pick-all"><input type="checkbox" id="pickGroup"> 全选当前列表</label></div>
+        <div id="grid"></div>
+      </section>
+    </div>
+    <section id="batchPanel" class="batch-panel" aria-label="批量购买" hidden>
+      <div class="batch-line"><div><strong id="selectionSummary"></strong><div id="batchStatus" role="status"></div></div>
+        <div class="batch-actions"><button id="clearSelection">清空勾选</button><button id="batchBuy" class="primary">批量购买</button><button id="stopBatch" hidden>中断购买</button></div></div>
+      <progress id="batchProgress" aria-label="批量购买进度" hidden></progress>
+      <details id="batchDetails" hidden><summary>逐件购买结果</summary><ol id="batchLog"></ol></details>
+    </section>
+  </section>
+</main>
+<dialog id="confirm" aria-labelledby="orderTitle"><form method="dialog"><h2 id="orderTitle">兑换这款炫彩？</h2><p id="orderName"></p><div class="order-line"><span>目录售价</span><strong id="orderCost"></strong></div><p id="quoteState" role="status"></p><div class="actions"><button value="cancel" autofocus>关闭</button><button id="pay" class="primary" value="buy" disabled>确认购买</button></div></form></dialog>
+<dialog id="batchConfirm" aria-labelledby="batchTitle"><form method="dialog"><h2 id="batchTitle">确认批量购买？</h2><p id="batchTotal"></p><ul id="reviewItems"></ul><p>逐件核价下单，每件间隔 2 秒。遇到失败或回执待核对时停止。</p><div class="actions"><button value="cancel" autofocus>取消</button><button value="buy" class="primary">确认批量购买</button></div></form></dialog>
+</body></html>
