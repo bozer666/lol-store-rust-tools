@@ -21,3 +21,9 @@ Copy-Item target\release\lol-essence-shop.exe .\英雄联盟精粹商店.exe
 ```
 
 `src` 是 Rust 后端，`web` 是编译时嵌入的网页资源。更改网页资源后需要重新构建 EXE。
+
+## 许可证
+
+本项目原创代码采用 GNU 通用公共许可证第 3 版（`GPL-3.0-only`）。你可以免费或收费分发原版和修改版。分发 EXE 时，须按许可证第 6 条向接收者提供该版本的完整对应源码。详见 [LICENSE](LICENSE)。
+
+WebView2 加载器及其他第三方组件保留各自的许可证和版权声明。见 [WebView2 许可证](vendor/webview2/LICENSE.txt) 和 [第三方声明](vendor/webview2/NOTICE.txt)。
