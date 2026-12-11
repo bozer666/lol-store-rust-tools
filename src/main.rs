@@ -1,6 +1,9 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod catalog;
 mod checkout;
 mod client;
+mod desktop;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -8,12 +11,10 @@ mod types;
 
 use serde_json::{json, Value};
 use service::Service;
-use std::os::windows::process::CommandExt;
 use std::{
     env,
     io::{Cursor, ErrorKind, Read},
-    process::Command,
-    sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -60,6 +61,14 @@ fn route(app: &Service, req: &mut Request, host: &str, origin: &str) -> Result<R
             "/batch.mjs" => Some((
                 include_bytes!("../web/batch.mjs"),
                 "text/javascript; charset=utf-8",
+            )),
+            "/webview2-license.txt" => Some((
+                include_bytes!("../vendor/webview2/LICENSE.txt"),
+                "text/plain; charset=utf-8",
+            )),
+            "/webview2-notice.txt" => Some((
+                include_bytes!("../vendor/webview2/NOTICE.txt"),
+                "text/plain; charset=utf-8",
             )),
             "/style.css" => Some((
                 include_bytes!("../web/style.css"),
@@ -111,26 +120,17 @@ fn route(app: &Service, req: &mut Request, host: &str, origin: &str) -> Result<R
     }
     Err(Error::new(404, "页面不存在。"))
 }
-fn open_browser(url: &str) {
-    if Command::new(client::system_program("rundll32.exe"))
-        .args(["url.dll,FileProtocolHandler", url])
-        .creation_flags(0x08000000)
-        .spawn()
-        .is_err()
-    {
-        eprintln!("请在默认浏览器打开 {url}");
-    }
-}
-fn run() -> std::result::Result<(), String> {
-    let port = env::var("LOL_STORE_PORT")
-        .unwrap_or_else(|_| "17681".into())
+fn run(headless: bool) -> std::result::Result<(), String> {
+    let port = env::args()
+        .find_map(|arg| arg.strip_prefix("--desktop-port=").map(str::to_owned))
+        .or_else(|| env::var("LOL_STORE_PORT").ok())
+        .unwrap_or_else(|| "17681".into())
         .parse::<u16>()
         .ok()
         .filter(|p| *p > 0)
         .ok_or("商店端口无效。")?;
     let host = format!("127.0.0.1:{port}");
     let origin = format!("http://{host}");
-    let open = !env::args().any(|v| v == "--no-browser");
     let listener = match std::net::TcpListener::bind(&host) {
         Ok(l) => l,
         Err(e) if e.kind() == ErrorKind::AddrInUse => {
@@ -150,8 +150,10 @@ fn run() -> std::result::Result<(), String> {
             if existing
                 .is_some_and(|j| j["app"] == "lol-essence-shop" && j["implementation"] == "rust")
             {
-                if open {
-                    open_browser(&origin)
+                if !headless && !desktop::activate(port) {
+                    return Err(
+                        "商店端口已由无窗口服务或旧版占用。请先关闭旧服务，再启动桌面版。".into(),
+                    );
                 }
                 return Ok(());
             }
@@ -159,20 +161,31 @@ fn run() -> std::result::Result<(), String> {
         }
         Err(e) => return Err(format!("无法启动本地服务：{e}")),
     };
-    let server = Arc::new(Server::from_listener(listener, None).map_err(|e| e.to_string())?);
-    let app = Arc::new(Service::new().map_err(|e| e.message)?);
-    println!("英雄联盟精粹商店 · Rust 版\n{origin}\n关闭此窗口可停止服务。");
-    if open {
-        open_browser(&origin)
+    if !headless && !env::args().any(|v| v == "--no-elevate") && !desktop::is_admin() {
+        let probe = client::Network::new().map_err(|e| e.message)?;
+        if probe.needs_admin_at_start() {
+            // The new process must be able to bind the same port as soon as UAC returns.
+            drop(listener);
+            return desktop::relaunch_with_consent(port);
+        }
     }
+    let server = Server::from_listener(listener, None).map_err(|e| e.to_string())?;
+    let app = Service::new().map_err(|e| e.message)?;
+    let stopping = AtomicBool::new(false);
     std::thread::scope(|scope| {
         for _ in 0..6 {
             let server = &server;
             let app = &app;
             let host = &host;
             let origin = &origin;
+            let stopping = &stopping;
             scope.spawn(move || {
-                for mut req in server.incoming_requests() {
+                while !stopping.load(Ordering::Acquire) {
+                    let mut req = match server.recv_timeout(Duration::from_millis(150)) {
+                        Ok(Some(req)) => req,
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    };
                     let reply = route(app, &mut req, host, origin).unwrap_or_else(|e| {
                         json_response(json!({"message":e.message,"uncertain":e.uncertain}))
                             .with_status_code(e.status)
@@ -181,12 +194,23 @@ fn run() -> std::result::Result<(), String> {
                 }
             });
         }
-    });
-    Ok(())
+        if headless {
+            // The scoped service threads own the lifetime in API-only mode.
+            Ok(())
+        } else {
+            let result = desktop::show(port, &origin);
+            stopping.store(true, Ordering::Release);
+            result
+        }
+    })
 }
 fn main() {
-    if let Err(e) = run() {
+    let headless = env::args().any(|arg| arg == "--no-browser" || arg == "--headless");
+    if let Err(e) = run(headless) {
         eprintln!("{e}");
+        if !headless {
+            desktop::show_error(&e);
+        }
         std::process::exit(1)
     }
 }

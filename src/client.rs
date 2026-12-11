@@ -10,7 +10,7 @@ use std::os::windows::process::CommandExt;
 use std::{fs, path::PathBuf, process::Command, sync::Mutex, time::Duration};
 
 const LOGIN: &str =
-    "请登录英雄联盟并进入大厅后刷新。如果已在大厅，请尝试以管理员身份重新运行商店。";
+    "请登录英雄联盟并进入大厅后刷新。若游戏比商店晚启动且仍未连接，请关闭商店后重新双击；需要管理员权限时 Windows 会提示授权。";
 #[derive(Clone, PartialEq, Eq)]
 pub struct Connection {
     port: u16,
@@ -51,10 +51,43 @@ pub fn system_program(name: &str) -> PathBuf {
         .join("System32")
         .join(name)
 }
-fn process_connections() -> Vec<Connection> {
+#[derive(Default)]
+struct ProcessConnections {
+    available: Vec<Connection>,
+    hidden: bool,
+}
+
+impl ProcessConnections {
+    fn needs_admin(&self, usable: impl Fn(&Connection) -> bool) -> bool {
+        self.hidden && !self.available.iter().any(usable)
+    }
+
+    fn parse(output: &[u8]) -> Self {
+        let mut result = Self::default();
+        for line in String::from_utf8_lossy(output).lines().map(str::trim) {
+            if line == "HIDDEN" {
+                result.hidden = true;
+            } else if let Some((p, k)) = line.split_once(' ') {
+                if let Ok(port) = p.parse::<u16>() {
+                    if port != 0 && !k.is_empty() {
+                        result.available.push(Connection {
+                            port,
+                            password: k.into(),
+                        });
+                    }
+                }
+            }
+        }
+        result
+    }
+}
+
+fn process_connections() -> ProcessConnections {
     // 只读取本机 LOL 客户端提供的 LCU 端口与会话密钥，不记录启动参数。
     let script = r#"$ErrorActionPreference='Stop'
-Get-CimInstance Win32_Process -OperationTimeoutSec 8 -Filter "Name='LeagueClientUx.exe' OR Name='LeagueClient.exe'" | ForEach-Object {
+$sid=[Diagnostics.Process]::GetCurrentProcess().SessionId
+Get-CimInstance Win32_Process -OperationTimeoutSec 8 -Filter "SessionId=$sid AND (Name='LeagueClientUx.exe' OR Name='LeagueClient.exe')" | ForEach-Object {
+  if([string]::IsNullOrEmpty($_.CommandLine)){Write-Output 'HIDDEN';return}
   $p=[regex]::Match([string]$_.CommandLine,'--app-port=(\d+)').Groups[1].Value
   $k=[regex]::Match([string]$_.CommandLine,'--remoting-auth-token=([^\s"]+)').Groups[1].Value
   if($p -and $k){Write-Output ($p+' '+$k)}
@@ -64,18 +97,9 @@ Get-CimInstance Win32_Process -OperationTimeoutSec 8 -Filter "Name='LeagueClient
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
     else {
-        return vec![];
+        return ProcessConnections::default();
     };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (p, k) = line.trim().split_once(' ')?;
-            Some(Connection {
-                port: p.parse().ok()?,
-                password: k.into(),
-            })
-        })
-        .collect()
+    ProcessConnections::parse(&output.stdout)
 }
 fn lock_connection() -> Option<Connection> {
     let path = std::env::var_os("LOL_CLIENT_LOCKFILE")
@@ -92,6 +116,21 @@ fn lock_connection() -> Option<Connection> {
     }
 }
 impl Network {
+    pub fn needs_admin_at_start(&self) -> bool {
+        // Check an authenticated endpoint that is available before a summoner enters the lobby.
+        let usable = |c: &Connection| {
+            checked(
+                self.local_request(c, "/riotclient/region-locale", None)
+                    .timeout(Duration::from_secs(2)),
+            )
+            .is_ok()
+        };
+        if lock_connection().as_ref().is_some_and(usable) {
+            return false;
+        }
+        let processes = process_connections();
+        processes.needs_admin(usable)
+    }
     pub fn new() -> Result<Self> {
         let client = || {
             Client::builder()
@@ -145,6 +184,7 @@ impl Network {
             }
             if active.is_none() {
                 active = process_connections()
+                    .available
                     .into_iter()
                     .find_map(|c| Some((c.clone(), read(&c).ok()?)))
             }
@@ -205,6 +245,33 @@ impl Network {
             account,
             client: self.secure.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn only_request_admin_for_hidden_options_without_a_usable_connection() {
+        assert!(!ProcessConnections::parse(b"").needs_admin(|_| false));
+        assert!(!ProcessConnections::parse(b"1234 example\r\n").needs_admin(|_| false));
+        assert!(ProcessConnections::parse(b"HIDDEN\r\n").needs_admin(|_| false));
+        let mixed = ProcessConnections::parse(b"HIDDEN\r\n1234 example\r\n");
+        assert!(!mixed.needs_admin(|c| c.port == 1234));
+        assert!(mixed.needs_admin(|_| false));
+    }
+
+    #[test]
+    #[ignore = "本机只读连接诊断，需要运行中的游戏客户端"]
+    fn report_current_permissions() {
+        let network = Network::new().unwrap();
+        println!(
+            "当前进程管理员：{}；普通启动探测需要授权：{}；当前权限可读取已登录账号：{}",
+            crate::desktop::is_admin(),
+            network.needs_admin_at_start(),
+            network.session().is_ok()
+        );
     }
 }
 pub struct Store {
